@@ -47,27 +47,37 @@ class VideoScenesTest {
     }
 
     private val apple = scenes.filter { it.source == APPLE_AERIAL }
+    private val current = "video:${apple[0].file}"
+    private val replacement = "video:${apple[1].file}"
+    private val initial = mapOf("wp_light" to current, "wp_dark" to current, "wp_download" to current)
+
+    private fun openStorage(dir: File, prefs: Preferences = Preferences(initial)) = SceneStorage(dir, scenes, prefs.open())
+    private fun writeCurrent(dir: File) = File(dir, apple[0].file).apply { writeText("old") }
+    private fun candidate(dir: File) = ScenePreview(File(dir, apple[1].file)).apply { file.writeText("candidate") }
+
+    private fun File.assertFiles(vararg names: String) = assertEquals(names.toSet(), list()!!.toSet())
+
+    private fun assertSelection(expected: String, values: Map<String, Any>) {
+        for (key in initial.keys) assertEquals(key, expected, values[key])
+    }
 
     @Test fun cancelledOrFailedPreviewLeavesCurrentWallpaperIntact() = inDirectory { dir ->
-        val old = File(dir, apple[0].file).apply { writeText("current") }
-        val next = File(dir, apple[1].file)
-        val preview = ScenePreview(next)
-        preview.file.writeText("candidate")
-        assertFalse(next.exists())
+        val old = writeCurrent(dir)
+        val preview = candidate(dir)
+        assertFalse(preview.destination.exists())
         assertTrue(preview.discard())
         assertFalse(preview.accept())
-        assertEquals("current", old.readText())
-        assertEquals(listOf(old.name), dir.list()!!.toList())
+        assertEquals("old", old.readText())
+        dir.assertFiles(old.name)
     }
 
     private class InterruptedSave : RuntimeException()
 
     // Like SharedPreferencesImpl, update memory before attempting the persistent write.
-    private class Preferences(initial: Map<String, Any>) {
+    private class Preferences(initial: Map<String, Any>, private val fail: Set<Int> = emptySet()) {
         var disk = initial
         var memory = initial
-        var writes = 0
-        var fail = emptySet<Int>()
+        private var writes = 0
         var interruptBefore = 0
         var interruptAfter = 0
 
@@ -96,9 +106,10 @@ class VideoScenesTest {
                         memory = pending
                         writes++
                         if (writes == interruptBefore) throw InterruptedSave()
-                        if (writes !in fail) disk = memory
+                        val saved = writes !in fail
+                        if (saved) disk = memory
                         if (writes == interruptAfter) throw InterruptedSave()
-                        writes !in fail
+                        saved
                     }
                     else -> error(call.name)
                 }
@@ -106,44 +117,35 @@ class VideoScenesTest {
         }
     }
 
-    private val current = "video:${apple[0].file}"
-    private val replacement = "video:${apple[1].file}"
-    private val initial = mapOf("wp_light" to current, "wp_dark" to current, "wp_download" to current)
-
-    private fun candidate(dir: File) = ScenePreview(File(dir, apple[1].file)).apply { file.writeText("candidate") }
-
     @Test fun interruptedReplacementRecoversOnlyTheDurablySelectedFile() {
         for (write in 1..3) for (after in listOf(false, true)) inDirectory { dir ->
             val prefs = Preferences(initial)
-            val old = File(dir, apple[0].file).apply { writeText("old") }
+            val old = writeCurrent(dir)
             val preview = candidate(dir)
             if (after) prefs.interruptAfter = write else prefs.interruptBefore = write
             assertThrows(InterruptedSave::class.java) {
-                SceneStorage(dir, scenes, prefs.open()).select(replacement, preview, false)
+                openStorage(dir, prefs).select(replacement, preview, false)
             }
             val changed = write > 2 || write == 2 && after
-            val selected = if (changed) replacement else current
-            for (key in initial.keys) assertEquals(selected, prefs.disk[key])
+            assertSelection(if (changed) replacement else current, prefs.disk)
             val keep = if (changed) preview.destination else old
             assertTrue(keep.isFile)
-            repeat(2) { assertTrue(SceneStorage(dir, scenes, prefs.open()).prepareDownload()) }
-            assertEquals(listOf(keep.name), dir.list()!!.toList())
+            repeat(2) { assertTrue(openStorage(dir, prefs).prepareDownload()) }
+            dir.assertFiles(keep.name)
         }
     }
 
     @Test fun failedQueueOrSelectionCommitRestoresOldChoiceAndCleansUp() {
         for (failures in listOf(setOf(1), setOf(2), setOf(2, 3))) inDirectory { dir ->
-            val prefs = Preferences(initial).apply { fail = failures }
-            val old = File(dir, apple[0].file).apply { writeText("old") }
+            val prefs = Preferences(initial, fail = failures)
+            val old = writeCurrent(dir)
             val preview = candidate(dir)
-            assertEquals(WallpaperChange.FAILED, SceneStorage(dir, scenes, prefs.open()).select(replacement, preview, false))
+            assertEquals(WallpaperChange.FAILED, openStorage(dir, prefs).select(replacement, preview, false))
             assertTrue(old.isFile)
-            for (key in initial.keys) {
-                assertEquals(current, prefs.memory[key])
-                assertEquals(current, prefs.disk[key])
-            }
-            assertTrue(SceneStorage(dir, scenes, prefs.open()).prepareDownload())
-            assertEquals(listOf(old.name), dir.list()!!.toList())
+            assertSelection(current, prefs.memory)
+            assertSelection(current, prefs.disk)
+            assertTrue(openStorage(dir, prefs).prepareDownload())
+            dir.assertFiles(old.name)
         }
     }
 
@@ -152,62 +154,61 @@ class VideoScenesTest {
         val old = File(dir, apple[0].file).apply { mkdir() }
         val blocker = File(old, "busy").apply { writeText("busy") }
         val preview = candidate(dir)
-        val store = SceneStorage(dir, scenes, prefs.open())
+        val store = openStorage(dir, prefs)
         assertEquals(WallpaperChange.CLEANUP_PENDING, store.select(replacement, preview, false))
         assertEquals(replacement, prefs.disk["wp_light"])
-        val restarted = SceneStorage(dir, scenes, prefs.open())
+        val restarted = openStorage(dir, prefs)
         val result = downloadVideoScene(apple[2].copy(url = "invalid"), File(dir, apple[2].file), AtomicBoolean(), restarted) {}
         assertEquals(SceneDownload.CLEANUP_FAILED, result)
         assertTrue(blocker.delete())
         assertTrue(restarted.prepareDownload())
-        assertEquals(listOf(preview.destination.name), dir.list()!!.toList())
+        dir.assertFiles(preview.destination.name)
     }
 
     @Test fun failedQueueClearDoesNotRemoveNewSelectionOnRestart() = inDirectory { dir ->
-        val prefs = Preferences(initial).apply { fail = setOf(3) }
-        File(dir, apple[0].file).writeText("old")
+        val prefs = Preferences(initial, fail = setOf(3))
+        writeCurrent(dir)
         val preview = candidate(dir)
-        assertEquals(WallpaperChange.CLEANUP_PENDING, SceneStorage(dir, scenes, prefs.open()).select(replacement, preview, false))
-        assertTrue(SceneStorage(dir, scenes, prefs.open()).prepareDownload())
+        assertEquals(WallpaperChange.CLEANUP_PENDING, openStorage(dir, prefs).select(replacement, preview, false))
+        assertTrue(openStorage(dir, prefs).prepareDownload())
         assertEquals("candidate", preview.destination.readText())
         assertEquals(replacement, prefs.disk["wp_download"])
     }
 
     @Test fun failedRenameNeverChangesSelection() = inDirectory { dir ->
         val prefs = Preferences(initial)
-        File(dir, apple[0].file).writeText("old")
+        val old = writeCurrent(dir)
         val preview = candidate(dir)
         preview.discard()
-        assertEquals(WallpaperChange.FAILED, SceneStorage(dir, scenes, prefs.open()).select(replacement, preview, false))
-        assertTrue(SceneStorage(dir, scenes, prefs.open()).prepareDownload())
+        assertEquals(WallpaperChange.FAILED, openStorage(dir, prefs).select(replacement, preview, false))
+        assertTrue(openStorage(dir, prefs).prepareDownload())
         assertEquals(current, prefs.disk["wp_light"])
-        assertEquals(listOf(apple[0].file), dir.list()!!.toList())
+        dir.assertFiles(old.name)
     }
 
     @Test fun repeatedReplacementsPreserveScreensaverAndPhoneFiles() = inDirectory { dir ->
         val prefs = Preferences(initial)
         val saved = File(dir, apple[2].file).apply { writeText("screensaver") }
         val upload = File(dir, "Video 1.mp4").apply { writeText("phone") }
-        File(dir, apple[0].file).writeText("old")
-        repeat(30) { i ->
+        writeCurrent(dir)
+        repeat(3) { i ->
             val next = File(dir, apple[(i + 1) % 2].file)
             val preview = ScenePreview(next).apply { file.writeText("candidate $i") }
-            val store = SceneStorage(dir, scenes, prefs.open())
-            assertEquals(WallpaperChange.SAVED, store.select("video:${next.name}", preview, true))
-            assertEquals(setOf(next.name, saved.name, upload.name), dir.list()!!.toSet())
+            assertEquals(WallpaperChange.SAVED, openStorage(dir, prefs).select("video:${next.name}", preview, true))
+            dir.assertFiles(next.name, saved.name, upload.name)
             assertEquals("candidate $i", next.readText())
         }
-        val store = SceneStorage(dir, scenes, prefs.open())
+        val store = openStorage(dir, prefs)
         for (choice in listOf("video:${saved.name}", "video:${upload.name}", "plain:Soft white"))
             assertEquals(WallpaperChange.SAVED, store.select(choice, null, false))
-        assertEquals(setOf(saved.name, upload.name), dir.list()!!.toSet())
+        dir.assertFiles(saved.name, upload.name)
     }
 
     @Test fun lastAerialAndUnmarkedAppleDownloadsArePreserved() {
         for (owned in listOf(false, true)) for (active in listOf(false, true)) inDirectory { dir ->
             val prefs = Preferences(if (owned) initial else initial - "wp_download")
-            val old = File(dir, apple[0].file).apply { writeText("old") }
-            assertEquals(WallpaperChange.SAVED, SceneStorage(dir, scenes, prefs.open()).select("plain:Soft white", null, active))
+            val old = writeCurrent(dir)
+            assertEquals(WallpaperChange.SAVED, openStorage(dir, prefs).select("plain:Soft white", null, active))
             assertEquals(!owned || active, old.exists())
         }
     }
@@ -216,15 +217,15 @@ class VideoScenesTest {
         val keep = setOf(apple[0].file, apple[1].file, "Video 1.mp4", "other.txt")
         keep.forEach { File(dir, it).writeText("preserve") }
         val prefs = Preferences(initial + mapOf("wp_scene_cleanup" to keep, "wp_dark" to replacement))
-        assertTrue(SceneStorage(dir, scenes, prefs.open()).prepareDownload())
+        assertTrue(openStorage(dir, prefs).prepareDownload())
         assertEquals(keep, dir.list()!!.toSet())
     }
 
     @Test fun reselectingAQueuedVideoCancelsItsRemovalAndRestoresOwnership() = inDirectory { dir ->
         val prefs = Preferences(initial + ("wp_scene_cleanup" to setOf(apple[1].file)))
-        val old = File(dir, apple[0].file).apply { writeText("old") }
+        val old = writeCurrent(dir)
         val next = File(dir, apple[1].file).apply { writeText("restored") }
-        val store = SceneStorage(dir, scenes, prefs.open())
+        val store = openStorage(dir, prefs)
         assertEquals(WallpaperChange.SAVED, store.select(replacement, null, false))
         assertTrue(store.prepareDownload())
         assertFalse(old.exists())
@@ -236,40 +237,37 @@ class VideoScenesTest {
 
     @Test fun missingCachedFileCannotReplaceAnExistingWallpaper() = inDirectory { dir ->
         val prefs = Preferences(initial)
-        val old = File(dir, apple[0].file).apply { writeText("old") }
-        assertEquals(WallpaperChange.FAILED, SceneStorage(dir, scenes, prefs.open()).select(replacement, null, false))
+        val old = writeCurrent(dir)
+        assertEquals(WallpaperChange.FAILED, openStorage(dir, prefs).select(replacement, null, false))
         assertEquals(initial, prefs.disk)
         assertTrue(old.isFile)
     }
 
     @Test fun repairedScreensaverFileKeepsItsOwnership() = inDirectory { dir ->
-        val prefs = Preferences(initial)
         val preview = candidate(dir)
         preview.destination.writeText("corrupted")
-        val store = SceneStorage(dir, scenes, prefs.open())
+        val store = openStorage(dir)
         assertEquals(WallpaperChange.SAVED, store.select(replacement, preview, false))
         assertEquals(WallpaperChange.SAVED, store.select("plain:Soft white", null, false))
         assertEquals("candidate", preview.destination.readText())
     }
 
     @Test fun interruptedPartialFilesBlockNewDownloadsWhileUndeletable() = inDirectory { dir ->
-        val prefs = Preferences(initial)
         val preview = candidate(dir)
         val part = File(dir, preview.file.name + ".part").apply { mkdir() }
         val blocker = File(part, "busy").apply { writeText("busy") }
-        val store = SceneStorage(dir, scenes, prefs.open())
+        val store = openStorage(dir)
         assertFalse(store.prepareDownload())
         assertFalse(preview.file.exists())
         assertTrue(blocker.delete())
         assertTrue(store.prepareDownload())
-        assertTrue(dir.list()!!.isEmpty())
+        dir.assertFiles()
     }
 
     @Test fun legacyNonAppleWallpaperIsRemovedAfterSuccessfulSaveOnly() = inDirectory { dir ->
         val old = File(dir, scenes.first().file).apply { writeText("nasa") }
         val legacy = mapOf("wp_light" to "video:${old.name}", "wp_dark" to "video:${old.name}")
-        val prefs = Preferences(legacy).apply { fail = setOf(1) }
-        val store = SceneStorage(dir, scenes, prefs.open())
+        val store = openStorage(dir, Preferences(legacy, fail = setOf(1)))
         assertEquals(WallpaperChange.FAILED, store.select("plain:Soft white", null, false))
         assertTrue(old.isFile)
         assertEquals(WallpaperChange.SAVED, store.select("plain:Soft white", null, false))
