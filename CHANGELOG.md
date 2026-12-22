@@ -16,6 +16,8 @@ Put changes that are not released under `## Unreleased`. Rename that heading to 
 
 ## Unreleased
 
+- Plume keeps your wallpaper until you select **Use this video**. If you cancel, Plume deletes the preview.
+
 ## 1.7.2
 
 - **Video wallpaper with clear glass.** The tiles and the settings panel show the moving video through clear glass.
