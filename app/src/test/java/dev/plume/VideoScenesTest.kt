@@ -3,6 +3,7 @@ package dev.plume
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,6 +28,17 @@ class VideoScenesTest {
         assertEquals(scenes.size, scenes.map { it.file }.toSet().size)
         assertTrue(scenes.all { it.file.matches(Regex("[A-Za-z0-9_]+\\.mp4")) && it.url.startsWith("https://") })
         assertEquals("nasa_wholeEarthNight_1080.mp4", scenes.first().file)
+    }
+
+    @Test fun catalogueAllowsScotlandWithRoomToSpareButKeepsThePhoneLimit() {
+        val mib = 1024L * 1024
+        val scotland = 604_715_360L
+        assertEquals(350 * mib, VIDEO_UPLOAD_LIMIT)
+        assertNull(sceneDownloadError(scotland, scotland + 256 * mib))
+        assertEquals(SceneDownload.NO_SPACE, sceneDownloadError(scotland, scotland + 256 * mib - 1))
+        assertNull(sceneDownloadError(1536 * mib, 2048 * mib))
+        assertEquals(SceneDownload.TOO_LARGE, sceneDownloadError(1536 * mib + 1, 2048 * mib))
+        assertEquals(SceneDownload.FAILED, sceneDownloadError(-1, 2048 * mib))
     }
 
     private fun inDirectory(test: (File) -> Unit) {

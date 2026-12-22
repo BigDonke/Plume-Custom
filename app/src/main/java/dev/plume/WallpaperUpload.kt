@@ -73,7 +73,7 @@ internal class UploadServer(val code: String, private val temp: File, private va
                 val length = headers["content-length"]?.toLongOrNull() ?: -1
                 val video = headers["content-type"].orEmpty().startsWith("video/") // the browser sends the file's own type
                 if (imagesOnly && video) return reply(out, 415, "text/plain", "Choose a picture, not a video.")
-                val max = if (imagesOnly) 5L * 1024 * 1024 else if (video) VIDEO_LIMIT else MAX_BYTES
+                val max = if (imagesOnly) 5L * 1024 * 1024 else if (video) VIDEO_UPLOAD_LIMIT else MAX_BYTES
                 if (length !in 1..max) return reply(out, 413, "text/plain", "That file is too big (${max / 1024 / 1024} MB at most).")
                 temp.outputStream().use { file ->
                     val buf = ByteArray(64 * 1024)
@@ -207,7 +207,7 @@ internal fun importWallpaper(src: File, dir: File): File? {
 }
 
 internal fun importVideoWallpaper(src: File, dir: File): File? {
-    if (!validVideo(src)) return null
+    if (!validVideo(src, VIDEO_UPLOAD_LIMIT)) return null
     dir.mkdirs()
     val file = generateSequence(1) { it + 1 }.map { File(dir, "Video $it.mp4") }.first { !it.exists() }
     src.copyTo(file)

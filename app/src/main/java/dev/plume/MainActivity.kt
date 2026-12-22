@@ -2167,6 +2167,8 @@ class MainActivity : Activity() {
 
     private fun showDownloadError(result: SceneDownload) {
         val message = when (result) {
+            SceneDownload.NO_SPACE -> R.string.video_no_space
+            SceneDownload.TOO_LARGE -> R.string.video_too_large
             SceneDownload.CLEANUP_FAILED -> R.string.video_cleanup_failed
             SceneDownload.FAILED -> R.string.video_download_failed
             SceneDownload.SAVED -> return

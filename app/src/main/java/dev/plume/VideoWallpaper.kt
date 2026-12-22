@@ -191,8 +191,8 @@ internal const val LOOP_FADE_MS = 4000L
 private const val LOOP_PREPARE_MS = 3000L
 
 /** Reject mislabeled files and videos outside the TV wallpaper size limit. */
-internal fun validVideo(file: File): Boolean {
-    if (!file.isFile || file.length() !in 1..VIDEO_LIMIT) return false
+internal fun validVideo(file: File, limit: Long = SCENE_LIMIT): Boolean {
+    if (!file.isFile || file.length() !in 1..limit) return false
     val extractor = MediaExtractor()
     return try {
         extractor.setDataSource(file.path)
@@ -205,9 +205,18 @@ internal fun validVideo(file: File): Boolean {
     } catch (_: Exception) { false } finally { extractor.release() }
 }
 
-internal const val VIDEO_LIMIT = 350L * 1024 * 1024
+internal const val VIDEO_UPLOAD_LIMIT = 350L * 1024 * 1024
+internal const val SCENE_LIMIT = 1536L * 1024 * 1024
+private const val SPACE_RESERVE = 256L * 1024 * 1024
 
-internal enum class SceneDownload { SAVED, CLEANUP_FAILED, FAILED }
+internal enum class SceneDownload { SAVED, TOO_LARGE, NO_SPACE, CLEANUP_FAILED, FAILED }
+
+internal fun sceneDownloadError(size: Long, available: Long): SceneDownload? = when {
+    size <= 0 -> SceneDownload.FAILED
+    size > SCENE_LIMIT -> SceneDownload.TOO_LARGE
+    available < size + SPACE_RESERVE -> SceneDownload.NO_SPACE
+    else -> null
+}
 
 internal class ScenePreview(val destination: File) {
     val file = File(destination.parentFile, destination.name + ".preview")
@@ -279,9 +288,7 @@ private fun fetchScene(item: VideoScene, destination: File, part: File, cancelle
         }
         if (connection.responseCode != 200) return SceneDownload.FAILED
         val size = connection.contentLengthLong
-        if (size !in 1..VIDEO_LIMIT) return SceneDownload.FAILED
-        val needed = size + 20L * 1024 * 1024
-        if (destination.parentFile?.let { it.usableSpace < needed } == true) return SceneDownload.FAILED
+        sceneDownloadError(size, destination.parentFile?.usableSpace ?: 0L)?.let { return it }
         var count = 0L
         var lastPercent = -1
         connection.inputStream.use { input ->
