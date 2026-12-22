@@ -7,6 +7,7 @@ The original project supports many more TVs and has its own releases. This build
 ## What is different
 
 - **Video wallpaper and liquid glass.** OpenGL draws the video wallpaper, and the tiles and settings panel get clear glass from the moving video. The video skips the TV's video plane, so it no longer looks washed out.
+- **Video wallpaper storage.** Plume downloads one scene at a time. Built-in scenes can be up to 1.5 GiB. Plume checks that the download will leave 256 MiB free. Phone uploads keep their 350 MiB limit. Plume keeps the current wallpaper until you select **Use this video**, then removes the previous wallpaper download. Cancelling deletes the preview. Plume keeps phone uploads, scenes saved through Aerial Views and older Apple downloads that the screensaver may use. If cleanup fails, Plume retries on startup and before the next download.
 - **Smooth video.** The wallpaper keeps an even frame cadence while you move between apps, and its loop crossfades over 4 seconds.
 - **Continue Watching per app.** Each app gets its own row with its channels and Watch Next shows. Up and Down switch rows from memory in about 3 ms. The row title shows the app's mark.
 - **Round tiles.** App tiles with a mark are circles, and every top bar icon sits on a glass disc.

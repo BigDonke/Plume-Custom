@@ -191,8 +191,8 @@ internal const val LOOP_FADE_MS = 4000L
 private const val LOOP_PREPARE_MS = 3000L
 
 /** Reject mislabeled files and videos outside the TV wallpaper size limit. */
-internal fun validVideo(file: File): Boolean {
-    if (!file.isFile || file.length() !in 1..VIDEO_LIMIT) return false
+internal fun validVideo(file: File, limit: Long = SCENE_LIMIT): Boolean {
+    if (!file.isFile || file.length() !in 1..limit) return false
     val extractor = MediaExtractor()
     return try {
         extractor.setDataSource(file.path)
@@ -205,7 +205,37 @@ internal fun validVideo(file: File): Boolean {
     } catch (_: Exception) { false } finally { extractor.release() }
 }
 
-internal const val VIDEO_LIMIT = 350L * 1024 * 1024
+internal const val VIDEO_UPLOAD_LIMIT = 350L * 1024 * 1024
+internal const val SCENE_LIMIT = 1536L * 1024 * 1024
+private const val SPACE_RESERVE = 256L * 1024 * 1024
+
+internal enum class SceneDownload { SAVED, TOO_LARGE, NO_SPACE, CLEANUP_FAILED, FAILED }
+
+internal fun sceneDownloadError(size: Long, available: Long): SceneDownload? = when {
+    size <= 0 -> SceneDownload.FAILED
+    size > SCENE_LIMIT -> SceneDownload.TOO_LARGE
+    available < size + SPACE_RESERVE -> SceneDownload.NO_SPACE
+    else -> null
+}
+
+internal class ScenePreview(val destination: File) {
+    val file = File(destination.parentFile, destination.name + ".preview")
+
+    fun accept() = file.renameTo(destination)
+    fun discard() = file.deleteIfPresent()
+}
+
+// The process can die before the download or preview page gets its exit callback.
+@Synchronized
+internal fun clearInterruptedScenes(dir: File, scenes: List<VideoScene>): Boolean {
+    var cleaned = true
+    val names = scenes.map { it.file }.toSet()
+    for (file in dir.listFiles() ?: return false) {
+        if (file.extension != "part" && file.extension != "preview") continue
+        if (file.nameWithoutExtension.removeSuffix(".preview") in names && !file.deleteIfPresent()) cleaned = false
+    }
+    return cleaned
+}
 
 internal data class VideoScene(val source: String, val category: String, val name: String, val file: String, val url: String)
 
@@ -234,8 +264,21 @@ internal fun videoScenes(context: Context): List<VideoScene> {
 }
 
 /** Download on selection only. A partial or oversized file never replaces a saved video. */
-internal fun downloadVideoScene(item: VideoScene, destination: File, cancelled: AtomicBoolean, progress: (Int) -> Unit): Boolean {
+@Synchronized
+internal fun downloadVideoScene(item: VideoScene, destination: File, cancelled: AtomicBoolean, storage: SceneStorage, progress: (Int) -> Unit): SceneDownload {
+    if (cancelled.get()) return SceneDownload.FAILED
+    if (!storage.prepareDownload()) return SceneDownload.CLEANUP_FAILED
     val part = File(destination.parentFile, destination.name + ".part")
+    val cleaned: Boolean
+    val result = try {
+        fetchScene(item, destination, part, cancelled, progress)
+    } finally {
+        cleaned = part.deleteIfPresent()
+    }
+    return if (cleaned) result else SceneDownload.CLEANUP_FAILED
+}
+
+private fun fetchScene(item: VideoScene, destination: File, part: File, cancelled: AtomicBoolean, progress: (Int) -> Unit): SceneDownload {
     var connection: HttpURLConnection? = null
     return try {
         connection = (URL(item.url).openConnection() as HttpURLConnection).apply {
@@ -243,26 +286,27 @@ internal fun downloadVideoScene(item: VideoScene, destination: File, cancelled: 
             readTimeout = 30_000
             instanceFollowRedirects = false
         }
-        if (connection.responseCode != 200 || connection.contentLengthLong !in 1..VIDEO_LIMIT) return false
-        val needed = connection.contentLengthLong + 20L * 1024 * 1024
-        if (destination.parentFile?.let { it.usableSpace < needed } == true) return false
+        if (connection.responseCode != 200) return SceneDownload.FAILED
+        val size = connection.contentLengthLong
+        sceneDownloadError(size, destination.parentFile?.usableSpace ?: 0L)?.let { return it }
         var count = 0L
         var lastPercent = -1
         connection.inputStream.use { input ->
             part.outputStream().use { output ->
                 val bytes = ByteArray(64 * 1024)
                 while (true) {
-                    if (cancelled.get()) return false
+                    if (cancelled.get()) return SceneDownload.FAILED
                     val n = input.read(bytes)
                     if (n < 0) break
                     count += n
-                    if (count > VIDEO_LIMIT) return false
+                    if (count > size) return SceneDownload.FAILED
                     output.write(bytes, 0, n)
-                    val percent = (count * 100 / connection.contentLengthLong).toInt()
+                    val percent = (count * 100 / size).toInt()
                     if (percent != lastPercent) { progress(percent); lastPercent = percent }
                 }
             }
         }
-        if (cancelled.get() || !validVideo(part)) false else part.renameTo(destination)
-    } catch (_: IOException) { false } finally { connection?.disconnect(); part.delete() }
+        if (count != size || cancelled.get() || !validVideo(part)) return SceneDownload.FAILED
+        if (!cancelled.get() && part.renameTo(destination)) SceneDownload.SAVED else SceneDownload.FAILED
+    } catch (_: IOException) { SceneDownload.FAILED } finally { connection?.disconnect() }
 }
