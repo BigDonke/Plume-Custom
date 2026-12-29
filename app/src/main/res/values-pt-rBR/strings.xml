@@ -12,8 +12,11 @@
     <string name="use_video">Usar este vídeo</string>
     <string name="remove_video">Remover um vídeo…</string>
     <string name="video_sources_credit">Escolha uma cena em movimento para a tela inicial. O download começa ao selecionar.</string>
-    <string name="video_keep_one">Excluir cenas não usadas</string>
-    <string name="video_keep_one_desc">Seus vídeos e as cenas do protetor de tela permanecem</string>
+    <string name="video_no_space">Não há espaço livre suficiente. Remova um vídeo salvo e tente novamente.</string>
+    <string name="video_too_large">Esta cena ultrapassa o limite de 1,5 GiB.</string>
+    <string name="video_cleanup_failed">Não foi possível limpar os vídeos sem uso. O Plume tentará novamente antes do próximo download.</string>
+    <string name="video_delete_failed">Não foi possível remover este vídeo. Tente novamente.</string>
+    <string name="video_save_failed">Não foi possível salvar o papel de parede. Sua seleção anterior foi mantida.</string>
     <string name="video_downloading">Baixando vídeo: %1$d%%</string>
     <string name="video_download_failed">Não foi possível baixar ou reproduzir este vídeo. Verifique a rede e o armazenamento.</string>
     <string name="video_cannot_play">Esta TV não consegue reproduzir este vídeo. Escolha outro papel de parede.</string>

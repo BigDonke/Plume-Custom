@@ -449,6 +449,10 @@ class MainActivity : Activity() {
         if (info.firstInstallTime == info.lastUpdateTime && !prefs.contains("wp_light") && !prefs.contains("wp_dark"))
             prefs.edit().putString("wp_light", FIRST_WALLPAPER).putString("wp_dark", FIRST_WALLPAPER)
                 .putString("theme", "light").putString("glass_style", GlassStyle.FROSTED.key).apply()
+        io.execute {
+            val dir = wallpaperDir() ?: return@execute
+            if (!sceneStorage(dir).prepareDownload()) reportCleanupFailure()
+        }
         fetchFirstWallpaper4k()
         if (!prefs.getBoolean("wp_shared", false)) {
             val wasDark = wantDark()
@@ -1726,7 +1730,7 @@ class MainActivity : Activity() {
         val current = currentWallpaper(forDark)
         val scenes = videoScenes(this)
         val uploads = ownUploads(forDark, scenes)
-        val pick = { c: String -> Tile(wallpaperName(c), c) { setWallpaper(forDark, c); previewWallpaper(c) } }
+        val pick = { c: String -> Tile(wallpaperName(c), c) { if (setWallpaper(forDark, c)) previewWallpaper(c) } }
         val inUse = { mine: Boolean -> current.takeIf { mine } }
         // Scenes by what they show, whoever filmed them: people look for "the sea", not for a provider.
         val kinds = scenes.groupBy { it.category }.entries.sortedByDescending { it.value.size }.map { (kind, list) ->
@@ -1836,14 +1840,13 @@ class MainActivity : Activity() {
                 val photo = packCatalog.firstOrNull { "pack:${it.file}" == c }
                 if (photo != null && !File(packDir(), photo.file).isFile) {
                     downloadPack(listOf(photo)) { ok ->
-                        if (ok && active) {
-                            setWallpaper(forDark, c)
+                        if (ok && active && setWallpaper(forDark, c)) {
                             previewWallpaper(c) { pickBuiltIn(forDark, c) }
                         }
                     }
                 } else {
                     active = false // A pending download must not replace this newer selection.
-                    setWallpaper(forDark, c); previewWallpaper(c) { pickBuiltIn(forDark, c) }
+                    if (setWallpaper(forDark, c)) previewWallpaper(c) { pickBuiltIn(forDark, c) }
                 }
             }
         } + get), forDark, current, focusOn) { pickWallpaper(forDark, getString(R.string.built_in)) }
@@ -1940,7 +1943,7 @@ class MainActivity : Activity() {
         val tiles = uploads.map { (choice, video) ->
             Tile(wallpaperName(choice), choice) {
                 if (video != null) previewVideo(forDark, video) { pickUploads(forDark, choice) }
-                else { setWallpaper(forDark, choice); previewWallpaper(choice) { pickUploads(forDark, choice) } }
+                else if (setWallpaper(forDark, choice)) previewWallpaper(choice) { pickUploads(forDark, choice) }
             }
         } + listOf(Tile(getString(R.string.add_from_phone), icon = R.drawable.ms_add_photo_alternate) {
             uploadWallpaper(forDark) { pickUploads(forDark, getString(R.string.add_from_phone)) }
@@ -1992,7 +1995,7 @@ class MainActivity : Activity() {
         val dir = wallpaperDir() ?: return
         val scene = videoScenes(this).randomOrNull() ?: return
         val file = File(dir, scene.file)
-        if (file.isFile && validVideo(file)) previewVideo(forDark, file, back)
+        if (file.isFile && validVideo(file)) previewVideo(forDark, file, back = back)
         else downloadVideo(forDark, scene, file, back)
     }
 
@@ -2026,20 +2029,6 @@ class MainActivity : Activity() {
         previewBack = null
     }
 
-    private fun cleanUnusedVideoWallpapers(dir: File) {
-        val light = prefs.getString("wp_light", null)
-        val dark = prefs.getString("wp_dark", null)
-        // Scenes the Aerial Views screensaver plays share this folder: keep them while it's on.
-        val screensaver = if (aerialScreensaverOn()) aerialScenes(this).map { it.file }.toSet() else emptySet()
-        val catalogFiles = videoScenes(this).map { it.file }.toSet() - screensaver
-        dir.listFiles { f -> f.extension.equals("mp4", true) }?.forEach { file ->
-            val choice = "video:${file.name}"
-            if (file.name in catalogFiles && choice != light && choice != dark) {
-                file.delete()
-            }
-        }
-    }
-
     private fun pickVideoWallpaper(forDark: Boolean, focusOn: String? = null) {
         fun returnToControl(id: Int) = pickVideoWallpaper(forDark, getString(id))
         val dir = wallpaperDir() ?: return
@@ -2048,9 +2037,6 @@ class MainActivity : Activity() {
         val currentScene = allScenes.firstOrNull { "video:${it.file}" == current }
         val files = dir.listFiles { f -> f.extension.equals("mp4", true) }?.sortedBy { it.name } ?: emptyList()
         val own = files.filterNot { file -> allScenes.any { it.file == file.name } }
-        val keepOne = prefs.getBoolean("video_keep_one", false)
-
-
         val rows = listOf(
             page(getString(R.string.surprise_me)) { surpriseVideo(forDark) { returnToControl(R.string.surprise_me) } },
         ) + allScenes.groupBy { it.category }.entries.sortedByDescending { it.value.size }.map { (kind, list) ->
@@ -2063,21 +2049,9 @@ class MainActivity : Activity() {
             page(file.nameWithoutExtension, if (current == "video:${file.name}") CHOSEN else "") {
                 previewVideo(forDark, file) { pickVideoWallpaper(forDark, file.nameWithoutExtension) }
             }
-        } + listOf(
-            page(getString(R.string.video_keep_one), toggle(keepOne)) {
-                val next = !keepOne
-                prefs.edit().putBoolean("video_keep_one", next).apply()
-                if (next) cleanUnusedVideoWallpapers(dir)
-                returnToControl(R.string.video_keep_one)
-            }
-        ) + if (files.isEmpty()) emptyList() else listOf(page(getString(R.string.remove_video)) {
+        } + if (files.isEmpty()) emptyList() else listOf(page(getString(R.string.remove_video)) {
             removeVideo(forDark, files) { returnToControl(R.string.remove_video) }
         })
-
-        val styles = rows.map { r ->
-            if (r.first == getString(R.string.video_keep_one)) RowStyle(sub = getString(R.string.video_keep_one_desc))
-            else null
-        }
 
         val initialIndex = when {
             currentScene?.source == "NASA Earth" -> 1
@@ -2088,7 +2062,7 @@ class MainActivity : Activity() {
         }
 
         val focus = rows.indexOfFirst { it.first == focusOn }.takeIf { it >= 0 } ?: initialIndex
-        showPage(getString(R.string.video_wallpapers), rows, focus, styles = styles,
+        showPage(getString(R.string.video_wallpapers), rows, focus,
             top = label(getString(R.string.video_sources_credit), 13f).apply { maxLines = 2; setPadding(dp(14), dp(4), dp(14), dp(12)) }) {
             pickWallpaper(forDark, getString(R.string.manage_videos))
         }
@@ -2101,7 +2075,7 @@ class MainActivity : Activity() {
             val file = File(dir, item.file)
             page(item.name, if (current == "video:${file.name}") CHOSEN else "") {
                 val back = { pickVideoScenesList(forDark, title, scenes, item.name, onBack) }
-                if (file.isFile && validVideo(file)) previewVideo(forDark, file, back)
+                if (file.isFile && validVideo(file)) previewVideo(forDark, file, back = back)
                 else downloadVideo(forDark, item, file, back)
             }
         }
@@ -2129,7 +2103,15 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun sceneStorage(dir: File) = SceneStorage(dir, videoScenes(this), prefs)
+
+    private fun reportCleanupFailure() {
+        ui.post { if (!isDestroyed) showDownloadError(SceneDownload.CLEANUP_FAILED) }
+    }
+
     private fun downloadVideo(forDark: Boolean, item: VideoScene, file: File, onBack: () -> Unit) {
+        if (aerialDownload != null) return toast(getString(R.string.downloading))
+        val pending = ScenePreview(file)
         val cancelled = AtomicBoolean(false)
         val status = label(getString(R.string.video_downloading, 0), 16f).apply {
             gravity = Gravity.CENTER_HORIZONTAL
@@ -2153,9 +2135,12 @@ class MainActivity : Activity() {
         showPage(item.name, listOf(page(getString(R.string.cancel)) { onBack() }), top = topBox) {
             onBack()
         }
-        pageExit = { cancelled.set(true) }
+        pageExit = {
+            cancelled.set(true)
+            if (!pending.discard()) reportCleanupFailure()
+        }
         io.execute {
-            val ok = downloadVideoScene(item, file, cancelled) { pct ->
+            val result = downloadVideoScene(item, pending.file, cancelled, sceneStorage(file.parentFile!!)) { pct ->
                 ui.post {
                     if (!cancelled.get()) {
                         status.text = getString(R.string.video_downloading, pct)
@@ -2163,15 +2148,35 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            if (cancelled.get()) {
+                if (!pending.discard() || result == SceneDownload.CLEANUP_FAILED) reportCleanupFailure()
+                return@execute
+            }
             ui.post {
                 if (cancelled.get() || isDestroyed) return@post
-                if (ok) previewVideo(forDark, file, onBack)
-                else { toast(getString(R.string.video_download_failed), long = true); onBack() }
+                if (result == SceneDownload.SAVED) {
+                    pageExit = null
+                    previewVideo(forDark, file, pending, onBack)
+                } else {
+                    showDownloadError(result)
+                    onBack()
+                }
             }
         }
     }
 
-    private fun previewVideo(forDark: Boolean, file: File, back: () -> Unit) {
+    private fun showDownloadError(result: SceneDownload) {
+        val message = when (result) {
+            SceneDownload.NO_SPACE -> R.string.video_no_space
+            SceneDownload.TOO_LARGE -> R.string.video_too_large
+            SceneDownload.CLEANUP_FAILED -> R.string.video_cleanup_failed
+            SceneDownload.FAILED -> R.string.video_download_failed
+            SceneDownload.SAVED -> return
+        }
+        toast(getString(message), long = true)
+    }
+
+    private fun previewVideo(forDark: Boolean, file: File, pending: ScenePreview? = null, back: () -> Unit) {
         ui.removeCallbacks(stopVideo)
         stopVideo.run()
         val preview = VideoView(this).apply {
@@ -2184,23 +2189,31 @@ class MainActivity : Activity() {
                 }
             }
             clipToOutline = true
-            setVideoPath(file.path)
+            setVideoPath((pending?.file ?: file).path)
             setOnPreparedListener { player -> player.isLooping = true; player.setVolume(0f, 0f); start() }
-            setOnErrorListener { _, _, _ -> toast(getString(R.string.video_cannot_play), long = true); true }
+            setOnErrorListener { _, _, _ ->
+                toast(getString(R.string.video_cannot_play), long = true)
+                if (pending != null) back()
+                true
+            }
         }
         showPage(wallpaperName("video:${file.name}"), listOf(
             page(getString(R.string.use_video)) {
                 preview.stopPlayback()
+                if (!setWallpaper(forDark, "video:${file.name}", pending)) {
+                    back()
+                    return@page
+                }
                 // The page's exit would resume the wallpaper player, which still holds the old video until the new
                 // one's poster has loaded: the old video flashed up before the new one. loadWallpaper starts the new one.
                 pageExit = null
-                setWallpaper(forDark, "video:${file.name}")
                 back()
             },
             page(getString(R.string.cancel), action = back),
         ), top = preview, back = back)
         pageExit = {
             preview.stopPlayback()
+            if (pending != null && !pending.discard()) reportCleanupFailure()
             if (resumed && currentWallpaper().startsWith("video:")) videoWallpaper.resume()
         }
         preview.start()
@@ -2211,14 +2224,18 @@ class MainActivity : Activity() {
             page(wallpaperName("video:${file.name}")) {
                 showPage(getString(R.string.delete_photo, wallpaperName("video:${file.name}")), listOf(
                     page(getString(R.string.cancel)) { removeVideo(forDark, files, index, back) },
-                    page(getString(R.string.delete)) {
+                    page(getString(R.string.delete)) deleteVideo@{
                         val choice = "video:${file.name}"
+                        if (!file.deleteIfPresent()) {
+                            toast(getString(R.string.video_delete_failed), long = true)
+                            return@deleteVideo
+                        }
                         prefs.edit().apply {
                             if (prefs.getString("wp_light", null) == choice) remove("wp_light")
                             if (prefs.getString("wp_dark", null) == choice) remove("wp_dark")
+                            if (prefs.getString("wp_download", null) == choice) remove("wp_download")
                         }.apply()
                         videoWallpaper.clear()
-                        file.delete()
                         loadWallpaper()
                         back()
                     },
@@ -2227,9 +2244,21 @@ class MainActivity : Activity() {
         }, focus, back = back)
     }
 
-    private fun setWallpaper(forDark: Boolean, choice: String) {
-        prefs.edit().putString("wp_dark", choice).putString("wp_light", choice)
-            .remove(photoKey()).putLong(photoAtKey(), System.currentTimeMillis()).apply()
+    private fun setWallpaper(forDark: Boolean, choice: String, pending: ScenePreview? = null): Boolean {
+        if (choice.startsWith("video:") || currentWallpaper(forDark).startsWith("video:")) {
+            val result = wallpaperDir()?.let { sceneStorage(it).select(choice, pending, aerialScreensaverOn()) }
+            when (result) {
+                null, WallpaperChange.FAILED -> {
+                    toast(getString(R.string.video_save_failed), long = true)
+                    return false
+                }
+                WallpaperChange.CLEANUP_PENDING -> reportCleanupFailure()
+                WallpaperChange.SAVED -> Unit
+            }
+        } else {
+            prefs.edit().putString("wp_dark", choice).putString("wp_light", choice).apply()
+        }
+        prefs.edit().remove(photoKey()).putLong(photoAtKey(), System.currentTimeMillis()).apply()
         Bing.dropIfUnused(applicationContext, prefs) // choosing another wallpaper deletes the Bing picture at once
         if (choice == Bing.CHOICE) Bing.refresh(applicationContext, prefs, force = true)
         dropShowsIfUnused()
@@ -2237,11 +2266,9 @@ class MainActivity : Activity() {
             prefs.edit().remove("wp_show_key").putLong("wp_show_at", 0).apply()
             refreshShows()
         }
-        if (prefs.getBoolean("video_keep_one", false)) {
-            wallpaperDir()?.let { cleanUnusedVideoWallpapers(it) }
-        }
         updateFeatured()
         loadWallpaper()
+        return true
     }
 
     private val bingChanged: () -> Unit = { if (currentWallpaper() == Bing.CHOICE) loadWallpaper() }
@@ -2698,8 +2725,7 @@ class MainActivity : Activity() {
                     if (video) {
                         status.text = getString(R.string.video_added, saved.nameWithoutExtension)
                         previewVideo(forDark, saved) { uploadWallpaper(forDark, back) }
-                    } else {
-                        setWallpaper(forDark, "file:${saved.name}")
+                    } else if (setWallpaper(forDark, "file:${saved.name}")) {
                         status.text = getString(R.string.photo_added, saved.nameWithoutExtension)
                     }
                 }
@@ -5463,9 +5489,10 @@ class MainActivity : Activity() {
             // The wallpaper still uses it: keep it, or Home would lose its picture.
             if (choice == prefs.getString("wp_light", null) || choice == prefs.getString("wp_dark", null)) {
                 toast(getString(R.string.aerial_in_use), long = true)
-            } else {
-                file.delete()
-                if (aerialScreensaverOn() && aerialFiles(this).isEmpty()) stopGallery()
+            } else if (!file.deleteIfPresent()) {
+                toast(getString(R.string.video_delete_failed), long = true)
+            } else if (aerialScreensaverOn() && aerialFiles(this).isEmpty()) {
+                stopGallery()
             }
             back()
         })) { back() }
@@ -5476,11 +5503,11 @@ class MainActivity : Activity() {
         aerialDownload = scene.file
         back()
         io.execute {
-            val ok = downloadVideoScene(scene, file, AtomicBoolean(false)) {}
+            val result = downloadVideoScene(scene, file, AtomicBoolean(false), sceneStorage(file.parentFile!!)) {}
             ui.post {
                 aerialDownload = null
                 if (isDestroyed) return@post
-                if (!ok) toast(getString(R.string.video_download_failed), long = true)
+                showDownloadError(result)
                 if (settingsScrim.visibility == View.VISIBLE) back()
             }
         }
