@@ -22,8 +22,8 @@ android {
         manifestPlaceholders["appLabel"] = "Plume Custom"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.7.2"
+        versionCode = 12
+        versionName = "1.7.3"
         testInstrumentationRunner = "dev.plume.ActivityTest"
         resValue("string", "update_repo", "")
         // What's new: only this version's section of CHANGELOG.md ships, one entry per line, ** marks kept for bold.

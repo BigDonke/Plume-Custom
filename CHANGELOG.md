@@ -14,7 +14,7 @@ Write every entry in ASD-STE100 Simplified Technical English:
 
 Put changes that are not released under `## Unreleased`. Rename that heading to the version number when you release.
 
-## Unreleased
+## 1.7.3
 
 - Plume downloads video scenes up to 1.5 GiB, including **Scotland (Day 1)**. It checks that 256 MiB will stay free.
 - Plume keeps your wallpaper until you select **Use this video**. If you cancel, Plume deletes the preview.
